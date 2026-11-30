@@ -20,6 +20,12 @@ export function AuthProvider({ children }) {
     return d.user;
   }, []);
 
+  const demoLogin = useCallback(async () => {
+    const d = await api('/auth/demo', { method: 'POST' });
+    setUser(d.user);
+    return d.user;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await api('/auth/logout', { method: 'POST' });
@@ -29,7 +35,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, setUser }}>
+    <AuthContext.Provider value={{ user, loading, login, demoLogin, logout, setUser }}>
       {children}
     </AuthContext.Provider>
   );

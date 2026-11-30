@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Pencil } from 'lucide-react';
+import { ArrowLeft, Pencil, Image as ImageIcon } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
@@ -41,7 +41,7 @@ function ConsumptionChart({ productId, refreshKey }) {
   const labelFor = (d) => (bucket === 'week' ? `Week of ${dayLabel(d)}` : dayLabel(d));
 
   return (
-    <div className="card span-4">
+    <div className="card chart-card">
       <div className="card-head" style={{ padding: 0, marginBottom: 12 }}>
         <div>
           <h2 className="section-title">Consumption</h2>
@@ -70,34 +70,59 @@ function ConsumptionChart({ productId, refreshKey }) {
       ) : data && data.total === 0 ? (
         <div className="empty">No sales recorded in this period.</div>
       ) : data ? (
-        <div className="chart-box">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={series} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-              <CartesianGrid vertical={false} stroke={GRID} />
-              <XAxis
-                dataKey="date"
-                tickFormatter={dayLabel}
-                tick={{ fill: AXIS, fontSize: 12 }}
-                tickLine={false}
-                axisLine={false}
-                minTickGap={24}
-              />
-              <YAxis allowDecimals={false} tick={{ fill: AXIS, fontSize: 12 }} tickLine={false} axisLine={false} />
-              <Tooltip
-                cursor={{ fill: '#F5F6F9' }}
-                labelFormatter={labelFor}
-                formatter={(v) => [v, 'Sold']}
-                contentStyle={{ borderRadius: 12, border: '1px solid #E6E8EE', boxShadow: 'none' }}
-              />
-              <Bar dataKey="qty" radius={[6, 6, 0, 0]} maxBarSize={28}>
-                {series.map((_, i) => (
-                  <Cell key={i} fill={i === peak ? ACCENT : TINT} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+        <div className="chart-grow">
+          <div className="chart-fill">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={series} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <CartesianGrid vertical={false} stroke={GRID} />
+                <XAxis
+                  dataKey="date"
+                  tickFormatter={dayLabel}
+                  tick={{ fill: AXIS, fontSize: 12 }}
+                  tickLine={false}
+                  axisLine={false}
+                  minTickGap={24}
+                />
+                <YAxis allowDecimals={false} tick={{ fill: AXIS, fontSize: 12 }} tickLine={false} axisLine={false} />
+                <Tooltip
+                  cursor={{ fill: '#F5F6F9' }}
+                  labelFormatter={labelFor}
+                  formatter={(v) => [v, 'Sold']}
+                  contentStyle={{ borderRadius: 12, border: '1px solid #E6E8EE', boxShadow: 'none' }}
+                />
+                <Bar dataKey="qty" radius={[6, 6, 0, 0]} maxBarSize={28}>
+                  {series.map((_, i) => (
+                    <Cell key={i} fill={i === peak ? ACCENT : TINT} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+
+/* ---------------- Product image ---------------- */
+function ProductImage({ item }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [item.image_v, item.id]);
+
+  return (
+    <div className="card image-card">
+      {item.image_v && !failed ? (
+        <img
+          src={`/api/products/${item.id}/image?v=${item.image_v}`}
+          alt={item.name}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <div className="image-empty" aria-hidden="true">
+          <ImageIcon size={40} strokeWidth={1.25} />
+        </div>
+      )}
     </div>
   );
 }
@@ -346,7 +371,7 @@ export default function ItemDetail() {
 
   useEffect(() => {
     if (!isAdmin) return;
-    api('/categories').then((d) => setCategories(d.items)).catch(() => {});
+    api('/categories').then((d) => setCategories(d.items)).catch(() => { });
   }, [isAdmin]);
 
   // Re-fetch the item and refresh the chart and history
@@ -443,7 +468,10 @@ export default function ItemDetail() {
           <div className="stat-value">{item.pending_void_qty.toLocaleString()}</div>
         </div>
 
-        <ConsumptionChart productId={item.id} refreshKey={refreshKey} />
+        <div className="media-row span-4">
+          <ProductImage item={item} />
+          <ConsumptionChart productId={item.id} refreshKey={refreshKey} />
+        </div>
 
         <SellForm item={item} onSold={onChanged} />
         <VoidForm item={item} isAdmin={isAdmin} onDone={onChanged} />

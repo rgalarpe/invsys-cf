@@ -1,11 +1,14 @@
 import { Hono } from 'hono';
-import { requireAuth, requireAdmin } from './middleware.js';
+import { requireAuth, requireAdmin, blockDemo } from './middleware.js';
 import { hashPassword } from './lib/password.js';
 import { checkPassword } from './lib/password-policy.js';
 
 const users = new Hono();
 users.use('*', requireAuth);
 users.use('*', requireAdmin);
+
+// Demo sessions can look at the list, but not create, deactivate or reset accounts
+users.use('*', async (c, next) => (c.req.method === 'GET' ? next() : blockDemo(c, next)));
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const isUnique = (e) => /UNIQUE/i.test(String(e?.message));

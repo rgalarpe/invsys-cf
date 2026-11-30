@@ -1,8 +1,9 @@
 export async function api(path, { method = 'GET', body } = {}) {
+  const isBlob = typeof Blob !== 'undefined' && body instanceof Blob;
   const res = await fetch(`/api${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: body ? { 'Content-Type': isBlob ? body.type : 'application/json' } : undefined,
+    body: body ? (isBlob ? body : JSON.stringify(body)) : undefined,
     credentials: 'same-origin',
   });
   const data = await res.json().catch(() => null);

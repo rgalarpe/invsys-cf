@@ -3,7 +3,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { verifyPassword, hashPassword, PBKDF2_ITERATIONS } from './lib/password.js';
 import { checkPassword } from './lib/password-policy.js';
 import { newToken, sha256Hex, SESSION_COOKIE, SESSION_DAYS } from './lib/session.js';
-import { requireAuth } from './middleware.js';
+import { requireAuth, blockDemo } from './middleware.js';
 
 const auth = new Hono();
 const MAX_FAILS = 5; // per email + IP, per 15 minutes
@@ -117,7 +117,7 @@ auth.post('/logout', async (c) => {
 auth.get('/me', requireAuth, (c) => c.json({ user: c.get('user') }));
 
 
-auth.post('/change-password', requireAuth, async (c) => {
+auth.post('/change-password', requireAuth, blockDemo, async (c) => {
   const user = c.get('user');
   const body = await c.req.json().catch(() => null);
   const current = typeof body?.current_password === 'string' ? body.current_password : '';
@@ -185,6 +185,71 @@ auth.post('/change-password', requireAuth, async (c) => {
   ]);
 
   return c.json({ ok: true });
+});
+
+// ---------- demo sign-in ----------
+// The button posts nothing. The server decides which account to open from the DEMO_EMAIL secret,
+// so no credential ever reaches the browser, and no password is stored for it anywhere.
+const DEMO_HOURS = 2;
+const DEMO_MAX_PER_15_MIN = 10; // per visitor (IP)
+
+auth.get('/demo-available', (c) => c.json({ enabled: Boolean((c.env.DEMO_EMAIL || '').trim()) }));
+
+auth.post('/demo', async (c) => {
+  const email = (c.env.DEMO_EMAIL || '').trim().toLowerCase();
+  if (!email) return c.json({ error: 'Demo sign-in is not enabled' }, 404);
+
+  const db = c.env.DB;
+  const key = `demo|${c.req.header('cf-connecting-ip') || 'local'}`;
+
+  const attempt = await db
+    .prepare(
+      `SELECT count FROM login_attempts
+        WHERE key = ?1 AND window_start > datetime('now', '-15 minutes')`
+    )
+    .bind(key)
+    .first();
+  if (attempt && attempt.count >= DEMO_MAX_PER_15_MIN) {
+    return c.json({ error: 'Too many demo sign-ins. Try again in a few minutes.' }, 429);
+  }
+  await db
+    .prepare(
+      `INSERT INTO login_attempts (key, count, window_start)
+       VALUES (?1, 1, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN window_start > datetime('now', '-15 minutes') THEN count + 1 ELSE 1 END,
+         window_start = CASE WHEN window_start > datetime('now', '-15 minutes') THEN window_start ELSE datetime('now') END`
+    )
+    .bind(key)
+    .run();
+
+  const user = await db
+    .prepare(
+      `SELECT id, email, name, role FROM users
+        WHERE email = ?1 AND is_active = 1 AND must_change_password = 0`
+    )
+    .bind(email)
+    .first();
+  if (!user) return c.json({ error: 'Demo sign-in is not available right now' }, 503);
+
+  const token = newToken();
+  await db
+    .prepare(
+      `INSERT INTO sessions (id, user_id, expires_at, is_demo)
+       VALUES (?1, ?2, datetime('now', '+${DEMO_HOURS} hours'), 1)`
+    )
+    .bind(await sha256Hex(token), user.id)
+    .run();
+
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: new URL(c.req.url).protocol === 'https:',
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: DEMO_HOURS * 60 * 60,
+  });
+
+  return c.json({ user: { ...user, must_change_password: 0, is_demo: 1 } });
 });
 
 export default auth;

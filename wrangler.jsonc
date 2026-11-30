@@ -4,7 +4,7 @@
  */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "invsys-cf",
+	"name": "invsys",
 	"main": "worker/index.js",
 	"compatibility_date": "2026-11-18",
 	"assets": {
@@ -16,10 +16,11 @@
 	"observability": {
 		"enabled": true
 	},
-	"triggers": {
-		"crons": [
-			"0 3 * * *"
-		]
+		"triggers": {
+		"crons": ["0 16 * * *"]
+	},
+	"vars": {
+		"MOCK_CRON": "on"
 	},
 	"upload_source_maps": true,
 	"d1_databases": [

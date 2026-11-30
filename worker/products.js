@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { requireAuth, requireAdmin } from './middleware.js';
 import { LOW_STOCK_THRESHOLD } from './lib/constants.js';
 import { insertVoidRequest, approveRequest } from './lib/void.js';
+import { detectImage, toBase64, fromBase64, MAX_IMAGE_BYTES, MIN_SIDE, MAX_SIDE } from './lib/image.js';
 
 const PAGE_SIZE = 25;
 const HISTORY_PAGE_SIZE = 20;
@@ -15,10 +16,10 @@ const STATUS_SQL = `CASE
   ELSE 'in' END`;
 
 const STATUS_WHERE = {
-    in: `p.quantity >= ${LOW_STOCK_THRESHOLD}`,
-    low: `p.quantity > 0 AND p.quantity < ${LOW_STOCK_THRESHOLD}`,
-    out: 'p.quantity = 0',
-    void: `EXISTS (SELECT 1 FROM void_requests v
+  in: `p.quantity >= ${LOW_STOCK_THRESHOLD}`,
+  low: `p.quantity > 0 AND p.quantity < ${LOW_STOCK_THRESHOLD}`,
+  out: 'p.quantity = 0',
+  void: `EXISTS (SELECT 1 FROM void_requests v
                   WHERE v.product_id = p.id AND v.status IN ('pending','approved'))`,
 };
 
@@ -32,34 +33,35 @@ const RESERVED_BY_ID = `(SELECT COALESCE(SUM(vr.quantity), 0) FROM void_requests
 
 // ---------- small helpers ----------
 const parseId = (s) => {
-    const n = Number(s);
-    return Number.isInteger(n) && n > 0 ? n : null;
+  const n = Number(s);
+  return Number.isInteger(n) && n > 0 ? n : null;
 };
 const iso = (d) => d.toISOString().slice(0, 10);
 const addDays = (s, n) => {
-    const d = new Date(`${s}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + n);
-    return iso(d);
+  const d = new Date(`${s}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return iso(d);
 };
 const mondayOf = (s) => {
-    const d = new Date(`${s}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
-    return iso(d);
+  const d = new Date(`${s}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return iso(d);
 };
 const validDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && iso(new Date(`${s}T00:00:00Z`)) === s;
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 
 async function getProduct(db, id) {
-    return db
-        .prepare(
-            `SELECT p.id, p.name, p.category_id, c.name AS category, p.unit_price_cents, p.quantity,
-              p.updated_at, ${STATUS_SQL} AS status, ${PENDING_VOID_SQL} AS pending_void_qty
+  return db
+    .prepare(
+      `SELECT p.id, p.name, p.category_id, c.name AS category, p.unit_price_cents, p.quantity,
+              p.updated_at, ${STATUS_SQL} AS status, ${PENDING_VOID_SQL} AS pending_void_qty,
+              (SELECT version FROM product_images WHERE product_id = p.id) AS image_v
          FROM products p
          JOIN categories c ON c.id = p.category_id
         WHERE p.id = ? AND p.is_archived = 0`
-        )
-        .bind(id)
-        .first();
+    )
+    .bind(id)
+    .first();
 }
 
 const products = new Hono();
@@ -67,128 +69,128 @@ products.use('*', requireAuth);
 
 // ---------- list ----------
 products.get('/', async (c) => {
-    const q = (c.req.query('q') || '').trim().slice(0, 100);
-    const status = c.req.query('status') || 'all';
-    const categoryRaw = c.req.query('category');
-    const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
+  const q = (c.req.query('q') || '').trim().slice(0, 100);
+  const status = c.req.query('status') || 'all';
+  const categoryRaw = c.req.query('category');
+  const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
 
-    if (status !== 'all' && !STATUSES.includes(status)) {
-        return c.json({ error: 'Invalid status' }, 400);
-    }
+  if (status !== 'all' && !STATUSES.includes(status)) {
+    return c.json({ error: 'Invalid status' }, 400);
+  }
 
-    const where = ['p.is_archived = 0'];
-    const params = [];
+  const where = ['p.is_archived = 0'];
+  const params = [];
 
-    if (q) {
-        where.push("p.name LIKE ? ESCAPE '\\'");
-        params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
-    }
-    if (status !== 'all') where.push(`(${STATUS_WHERE[status]})`);
-    if (categoryRaw) {
-        const categoryId = parseInt(categoryRaw, 10);
-        if (!Number.isInteger(categoryId)) return c.json({ error: 'Invalid category' }, 400);
-        where.push('p.category_id = ?');
-        params.push(categoryId);
-    }
+  if (q) {
+    where.push("p.name LIKE ? ESCAPE '\\'");
+    params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
+  }
+  if (status !== 'all') where.push(`(${STATUS_WHERE[status]})`);
+  if (categoryRaw) {
+    const categoryId = parseInt(categoryRaw, 10);
+    if (!Number.isInteger(categoryId)) return c.json({ error: 'Invalid category' }, 400);
+    where.push('p.category_id = ?');
+    params.push(categoryId);
+  }
 
-    const whereSql = where.join(' AND ');
-    const db = c.env.DB;
+  const whereSql = where.join(' AND ');
+  const db = c.env.DB;
 
-    const [countRes, listRes] = await db.batch([
-        db.prepare(`SELECT COUNT(*) AS n FROM products p WHERE ${whereSql}`).bind(...params),
-        db
-            .prepare(
-                `SELECT p.id, p.name, c.name AS category, p.unit_price_cents, p.quantity,
+  const [countRes, listRes] = await db.batch([
+    db.prepare(`SELECT COUNT(*) AS n FROM products p WHERE ${whereSql}`).bind(...params),
+    db
+      .prepare(
+        `SELECT p.id, p.name, c.name AS category, p.unit_price_cents, p.quantity,
                 p.updated_at, ${STATUS_SQL} AS status, ${PENDING_VOID_SQL} AS pending_void_qty
            FROM products p
            JOIN categories c ON c.id = p.category_id
           WHERE ${whereSql}
           ORDER BY p.name COLLATE NOCASE
           LIMIT ? OFFSET ?`
-            )
-            .bind(...params, PAGE_SIZE, (page - 1) * PAGE_SIZE),
-    ]);
+      )
+      .bind(...params, PAGE_SIZE, (page - 1) * PAGE_SIZE),
+  ]);
 
-    return c.json({
-        items: listRes.results,
-        total: countRes.results[0].n,
-        page,
-        pageSize: PAGE_SIZE,
-    });
+  return c.json({
+    items: listRes.results,
+    total: countRes.results[0].n,
+    page,
+    pageSize: PAGE_SIZE,
+  });
 });
 
 // ---------- one item ----------
 products.get('/:id', async (c) => {
-    const id = parseId(c.req.param('id'));
-    if (!id) return c.json({ error: 'Invalid item' }, 400);
-    const item = await getProduct(c.env.DB, id);
-    if (!item) return c.json({ error: 'Item not found' }, 404);
-    return c.json({ item });
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
+  const item = await getProduct(c.env.DB, id);
+  if (!item) return c.json({ error: 'Item not found' }, 404);
+  return c.json({ item });
 });
 
 // ---------- consumption (sold units per day or week) ----------
 products.get('/:id/consumption', async (c) => {
-    const id = parseId(c.req.param('id'));
-    if (!id) return c.json({ error: 'Invalid item' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
 
-    const bucket = c.req.query('bucket') === 'week' ? 'week' : 'day';
-    const to = c.req.query('to') || iso(new Date());
-    const from = c.req.query('from') || addDays(to, -59);
+  const bucket = c.req.query('bucket') === 'week' ? 'week' : 'day';
+  const to = c.req.query('to') || iso(new Date());
+  const from = c.req.query('from') || addDays(to, -59);
 
-    if (!validDate(from) || !validDate(to) || from > to) {
-        return c.json({ error: 'Invalid date range' }, 400);
-    }
-    if (daysBetween(from, to) > 366) return c.json({ error: 'Range too large' }, 400);
+  if (!validDate(from) || !validDate(to) || from > to) {
+    return c.json({ error: 'Invalid date range' }, 400);
+  }
+  if (daysBetween(from, to) > 366) return c.json({ error: 'Range too large' }, 400);
 
-    const db = c.env.DB;
-    const exists = await db.prepare('SELECT 1 AS ok FROM products WHERE id = ? AND is_archived = 0').bind(id).first();
-    if (!exists) return c.json({ error: 'Item not found' }, 404);
+  const db = c.env.DB;
+  const exists = await db.prepare('SELECT 1 AS ok FROM products WHERE id = ? AND is_archived = 0').bind(id).first();
+  if (!exists) return c.json({ error: 'Item not found' }, 404);
 
-    const start = bucket === 'week' ? mondayOf(from) : from;
-    const bucketSql = bucket === 'week' ? "date(created_at, 'weekday 0', '-6 days')" : 'date(created_at)';
+  const start = bucket === 'week' ? mondayOf(from) : from;
+  const bucketSql = bucket === 'week' ? "date(created_at, 'weekday 0', '-6 days')" : 'date(created_at)';
 
-    const { results } = await db
-        .prepare(
-            `SELECT ${bucketSql} AS bucket, SUM(quantity) AS qty
+  const { results } = await db
+    .prepare(
+      `SELECT ${bucketSql} AS bucket, SUM(quantity) AS qty
          FROM inventory_events
         WHERE product_id = ?1 AND type = 'sold'
           AND created_at >= ?2 AND created_at < date(?3, '+1 day')
         GROUP BY bucket`
-        )
-        .bind(id, start, to)
-        .all();
+    )
+    .bind(id, start, to)
+    .all();
 
-    const byBucket = new Map(results.map((r) => [r.bucket, r.qty]));
-    const series = [];
-    const step = bucket === 'week' ? 7 : 1;
-    for (let d = start; d <= to; d = addDays(d, step)) {
-        series.push({ date: d, qty: byBucket.get(d) || 0 });
-    }
+  const byBucket = new Map(results.map((r) => [r.bucket, r.qty]));
+  const series = [];
+  const step = bucket === 'week' ? 7 : 1;
+  for (let d = start; d <= to; d = addDays(d, step)) {
+    series.push({ date: d, qty: byBucket.get(d) || 0 });
+  }
 
-    return c.json({
-        bucket,
-        from: start,
-        to,
-        series,
-        total: series.reduce((sum, p) => sum + p.qty, 0),
-    });
+  return c.json({
+    bucket,
+    from: start,
+    to,
+    series,
+    total: series.reduce((sum, p) => sum + p.qty, 0),
+  });
 });
 
 // ---------- history (events + void requests) ----------
 products.get('/:id/history', async (c) => {
-    const id = parseId(c.req.param('id'));
-    if (!id) return c.json({ error: 'Invalid item' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
 
-    const type = c.req.query('type') || 'all';
-    if (type !== 'all' && !HISTORY_TYPES.includes(type)) return c.json({ error: 'Invalid type' }, 400);
-    const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
+  const type = c.req.query('type') || 'all';
+  if (type !== 'all' && !HISTORY_TYPES.includes(type)) return c.json({ error: 'Invalid type' }, 400);
+  const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
 
-    const db = c.env.DB;
-    const exists = await db.prepare('SELECT 1 AS ok FROM products WHERE id = ? AND is_archived = 0').bind(id).first();
-    if (!exists) return c.json({ error: 'Item not found' }, 404);
+  const db = c.env.DB;
+  const exists = await db.prepare('SELECT 1 AS ok FROM products WHERE id = ? AND is_archived = 0').bind(id).first();
+  if (!exists) return c.json({ error: 'Item not found' }, 404);
 
-    // Void events are represented by their request row, so exclude them here to avoid duplicates
-    const inner = `
+  // Void events are represented by their request row, so exclude them here to avoid duplicates
+  const inner = `
     SELECT e.id AS id, 'event' AS src, e.type AS type, e.quantity AS quantity,
            e.unit_price_cents AS unit_price_cents, e.prev_unit_price_cents AS prev_unit_price_cents,
            e.note AS note, NULL AS void_status, NULL AS reason, NULL AS deny_reason,
@@ -202,78 +204,78 @@ products.get('/:id/history', async (c) => {
       FROM void_requests v JOIN users u ON u.id = v.requested_by
      WHERE v.product_id = ?`;
 
-    const typeSql = type === 'all' ? '' : 'WHERE h.type = ?';
-    const base = type === 'all' ? [id, id] : [id, id, type];
+  const typeSql = type === 'all' ? '' : 'WHERE h.type = ?';
+  const base = type === 'all' ? [id, id] : [id, id, type];
 
-    const [countRes, listRes] = await db.batch([
-        db.prepare(`SELECT COUNT(*) AS n FROM (${inner}) h ${typeSql}`).bind(...base),
-        db
-            .prepare(
-                `SELECT * FROM (${inner}) h ${typeSql}
+  const [countRes, listRes] = await db.batch([
+    db.prepare(`SELECT COUNT(*) AS n FROM (${inner}) h ${typeSql}`).bind(...base),
+    db
+      .prepare(
+        `SELECT * FROM (${inner}) h ${typeSql}
           ORDER BY h.happened_at DESC, h.src, h.id DESC
           LIMIT ? OFFSET ?`
-            )
-            .bind(...base, HISTORY_PAGE_SIZE, (page - 1) * HISTORY_PAGE_SIZE),
-    ]);
+      )
+      .bind(...base, HISTORY_PAGE_SIZE, (page - 1) * HISTORY_PAGE_SIZE),
+  ]);
 
-    return c.json({
-        items: listRes.results,
-        total: countRes.results[0].n,
-        page,
-        pageSize: HISTORY_PAGE_SIZE,
-    });
+  return c.json({
+    items: listRes.results,
+    total: countRes.results[0].n,
+    page,
+    pageSize: HISTORY_PAGE_SIZE,
+  });
 });
 
 // ---------- mark sold ----------
 products.post('/:id/sold', async (c) => {
-    const id = parseId(c.req.param('id'));
-    if (!id) return c.json({ error: 'Invalid item' }, 400);
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
 
-    let body;
-    try {
-        body = await c.req.json();
-    } catch {
-        return c.json({ error: 'Invalid request' }, 400);
-    }
+  let body;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'Invalid request' }, 400);
+  }
 
-    const qty = body.quantity;
-    if (!Number.isInteger(qty) || qty < 1 || qty > 1_000_000) {
-        return c.json({ error: 'Quantity must be a whole number of at least 1' }, 400);
-    }
-    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null;
+  const qty = body.quantity;
+  if (!Number.isInteger(qty) || qty < 1 || qty > 1_000_000) {
+    return c.json({ error: 'Quantity must be a whole number of at least 1' }, 400);
+  }
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null;
 
-    const user = c.get('user');
-    const db = c.env.DB;
+  const user = c.get('user');
+  const db = c.env.DB;
 
-    // Both statements share the same guard and run in one transaction: both apply or neither does.
-    const [ins] = await db.batch([
-        db
-            .prepare(
-                `INSERT INTO inventory_events (product_id, type, quantity, unit_price_cents, note, created_by)
+  // Both statements share the same guard and run in one transaction: both apply or neither does.
+  const [ins] = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO inventory_events (product_id, type, quantity, unit_price_cents, note, created_by)
          SELECT p.id, 'sold', ?1, p.unit_price_cents, ?3, ?4
            FROM products p
           WHERE p.id = ?2 AND p.is_archived = 0
             AND p.quantity - ?1 >= ${RESERVED_BY_ID}`
-            )
-            .bind(qty, id, note, user.id),
-        db
-            .prepare(
-                `UPDATE products
+      )
+      .bind(qty, id, note, user.id),
+    db
+      .prepare(
+        `UPDATE products
             SET quantity = quantity - ?1, updated_at = datetime('now')
           WHERE id = ?2 AND is_archived = 0
             AND quantity - ?1 >= ${RESERVED_BY_ID}`
-            )
-            .bind(qty, id),
-    ]);
+      )
+      .bind(qty, id),
+  ]);
 
-    if (ins.meta.changes === 0) {
-        const p = await getProduct(db, id);
-        if (!p) return c.json({ error: 'Item not found' }, 404);
-        const available = Math.max(0, p.quantity - p.pending_void_qty);
-        return c.json({ error: `Only ${available} unit${available === 1 ? '' : 's'} available to sell` }, 409);
-    }
+  if (ins.meta.changes === 0) {
+    const p = await getProduct(db, id);
+    if (!p) return c.json({ error: 'Item not found' }, 404);
+    const available = Math.max(0, p.quantity - p.pending_void_qty);
+    return c.json({ error: `Only ${available} unit${available === 1 ? '' : 's'} available to sell` }, 409);
+  }
 
-    return c.json({ item: await getProduct(db, id) });
+  return c.json({ item: await getProduct(db, id) });
 });
 
 // ---------- admin helpers ----------
@@ -480,6 +482,73 @@ products.post('/:id/void', async (c) => {
   }
 
   return c.json({ item: await getProduct(db, id), request_id: requestId, auto_approved: autoApproved }, 201);
+});
+
+
+// ---------- product image (stored in D1; any signed-in user can view, admins change) ----------
+products.get('/:id/image', async (c) => {
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
+
+  const row = await c.env.DB
+    .prepare('SELECT content_type, data_b64 FROM product_images WHERE product_id = ?')
+    .bind(id)
+    .first();
+  if (!row) return c.json({ error: 'No image' }, 404);
+
+  return new Response(fromBase64(row.data_b64), {
+    headers: {
+      'Content-Type': row.content_type,
+      // The URL carries ?v=<version>, so a replaced image gets a new URL and can be cached forever
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+});
+
+products.put('/:id/image', requireAdmin, async (c) => {
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
+
+  const declared = Number(c.req.header('content-length') || 0);
+  if (declared > MAX_IMAGE_BYTES + 1024) return c.json({ error: 'Image is too large' }, 413);
+
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  if (bytes.length === 0) return c.json({ error: 'No image received' }, 400);
+  if (bytes.length > MAX_IMAGE_BYTES) return c.json({ error: 'Image is too large' }, 413);
+
+  // The type is taken from the file's real bytes, never from the request header
+  const info = detectImage(bytes);
+  if (!info) return c.json({ error: 'Only JPEG or WebP images are accepted' }, 400);
+  if (info.width !== info.height) return c.json({ error: 'The image must be square' }, 400);
+  if (info.width < MIN_SIDE || info.width > MAX_SIDE) {
+    return c.json({ error: `Image must be between ${MIN_SIDE} and ${MAX_SIDE} pixels wide` }, 400);
+  }
+
+  const db = c.env.DB;
+  const res = await db
+    .prepare(
+      `INSERT INTO product_images (product_id, content_type, data_b64, bytes)
+       SELECT p.id, ?2, ?3, ?4 FROM products p WHERE p.id = ?1 AND p.is_archived = 0
+       ON CONFLICT(product_id) DO UPDATE SET
+         content_type = excluded.content_type, data_b64 = excluded.data_b64, bytes = excluded.bytes,
+         version = product_images.version + 1, updated_at = datetime('now')`
+    )
+    .bind(id, info.type, toBase64(bytes), bytes.length)
+    .run();
+
+  if (res.meta.changes === 0) return c.json({ error: 'Item not found' }, 404);
+  return c.json({ item: await getProduct(db, id) });
+});
+
+products.delete('/:id/image', requireAdmin, async (c) => {
+  const id = parseId(c.req.param('id'));
+  if (!id) return c.json({ error: 'Invalid item' }, 400);
+  const db = c.env.DB;
+  await db.prepare('DELETE FROM product_images WHERE product_id = ?').bind(id).run();
+  const item = await getProduct(db, id);
+  if (!item) return c.json({ error: 'Item not found' }, 404);
+  return c.json({ item });
 });
 
 // ---------- categories ----------

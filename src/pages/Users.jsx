@@ -216,7 +216,9 @@ export default function Users() {
           <h1 className="page-title">Users</h1>
           <p className="muted">Create accounts and manage access</p>
         </div>
-        <button className="btn-primary" onClick={() => setCreating(true)}>+ Add user</button>
+        {!me.is_demo && (
+          <button className="btn-primary" onClick={() => setCreating(true)}>+ Add user</button>
+        )}
       </div>
 
       {error && <div className="alert-danger" role="alert">{error}</div>}

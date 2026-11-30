@@ -1,13 +1,21 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
+import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 
 export default function Login() {
-  const { user, loading, login } = useAuth();
+  const { user, loading, login, demoLogin } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [demoEnabled, setDemoEnabled] = useState(false);
+
+  useEffect(() => {
+    api('/auth/demo-available')
+      .then((d) => setDemoEnabled(Boolean(d.enabled)))
+      .catch(() => {});
+  }, []);
 
   if (!loading && user) return <Navigate to="/inventory" replace />;
 
@@ -17,6 +25,17 @@ export default function Login() {
     setBusy(true);
     try {
       await login(email, password);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  async function onDemo() {
+    setError('');
+    setBusy(true);
+    try {
+      await demoLogin();
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -58,6 +77,18 @@ export default function Login() {
         <button className="btn-primary" type="submit" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
+
+        {demoEnabled && (
+          <>
+            <div className="or-divider"><span>or</span></div>
+            <button type="button" className="btn-secondary demo-btn" onClick={onDemo} disabled={busy}>
+              Demo sign in
+            </button>
+            <p className="muted demo-note">
+              Explore the app as an admin. Passwords and accounts can't be changed in the demo.
+            </p>
+          </>
+        )}
       </form>
     </div>
   );

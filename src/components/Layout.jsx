@@ -34,11 +34,13 @@ export default function Layout() {
         <div className="sidebar-foot">
           <div className="who">
             <strong>{user.name}</strong>
-            <span>{user.role}</span>
+            <span>{user.is_demo ? 'demo session' : user.role}</span>
           </div>
-          <Link to="/change-password" className="signout">
-            <KeyRound size={16} strokeWidth={1.75} /> Change password
-          </Link>
+          {!user.is_demo && (
+            <Link to="/change-password" className="signout">
+              <KeyRound size={16} strokeWidth={1.75} /> Change password
+            </Link>
+          )}
           <button className="signout" onClick={logout}>
             <LogOut size={16} strokeWidth={1.75} /> Sign out
           </button>

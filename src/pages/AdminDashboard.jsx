@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { CURRENCY, money, shortDateTime } from '../format.js';
 import DenyModal from '../components/DenyModal.jsx';
 import RestockModal from '../components/RestockModal.jsx';
+import RunMockActivity from '../components/RunMockActivity.jsx';
 
 // Chart colors (same values as --accent-tint, --accent, --divider, --text-muted in styles.css)
 const TINT = '#C7CBFA';
@@ -157,14 +158,15 @@ export default function AdminDashboard() {
 
   return (
     <>
+
+
       <div className="page-head">
         <div>
           <h1 className="page-title">Dashboard</h1>
           <p className="muted">Stock overview</p>
         </div>
+        <RunMockActivity onDone={load} />
       </div>
-
-      {error && <div className="alert-danger" role="alert">{error}</div>}
 
       <div className="bento">
         <StockChart rows={by_category} totals={totals} />
