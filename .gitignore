@@ -46,3 +46,4 @@ migrations/0002_hidden_users.sql
 db/seed-dev.sql
 migrations/product-images.local.sql
 migrations/0003_product_images.sql
+migrations/0004_demo_and_sim_runs.sql

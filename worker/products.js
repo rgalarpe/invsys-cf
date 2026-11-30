@@ -4,7 +4,7 @@ import { LOW_STOCK_THRESHOLD } from './lib/constants.js';
 import { insertVoidRequest, approveRequest } from './lib/void.js';
 import { detectImage, toBase64, fromBase64, MAX_IMAGE_BYTES, MIN_SIDE, MAX_SIDE } from './lib/image.js';
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 50;
 const HISTORY_PAGE_SIZE = 20;
 const STATUSES = ['in', 'low', 'out', 'void'];
 const HISTORY_TYPES = ['sold', 'restock', 'void', 'price_update', 'create'];

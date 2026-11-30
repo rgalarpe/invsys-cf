@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api } from '../api.js';
 import { CURRENCY, money, shortDateTime } from '../format.js';
+import Pager from '../components/Pager.jsx';
 import DenyModal from '../components/DenyModal.jsx';
 import RestockModal from '../components/RestockModal.jsx';
 import RunMockActivity from '../components/RunMockActivity.jsx';
@@ -24,7 +26,7 @@ function StockChart({ rows, totals }) {
   const peak = max > 0 ? rows.findIndex((r) => r[key] === max) : -1;
 
   return (
-    <div className="card span-2">
+    <div className="card span-2 row-2">
       <div className="card-head" style={{ padding: 0, marginBottom: 12, alignItems: 'flex-start' }}>
         <div>
           <div className="stat-label">Total stock value</div>
@@ -103,6 +105,8 @@ export default function AdminDashboard() {
   const [busyKey, setBusyKey] = useState(null);
   const [denying, setDenying] = useState(null);
   const [restocking, setRestocking] = useState(null);
+  const [page, setPage] = useState(1);
+  const [since, setSince] = useState('asc'); // oldest first by default
 
   const load = useCallback(async () => {
     try {
@@ -154,6 +158,14 @@ export default function AdminDashboard() {
     totals.pending_void_count > pending_voids.length ||
     totals.out_count > out_of_stock.length ||
     totals.low_count > low_stock.length;
+  const actions = [
+    ...pending_voids.map((v) => ({ kind: 'void', key: `void-${v.id}`, row: v, since: v.requested_at })),
+    ...out_of_stock.map((p) => ({ kind: 'out', key: `out-${p.id}`, row: p, since: p.updated_at })),
+    ...low_stock.map((p) => ({ kind: 'low', key: `low-${p.id}`, row: p, since: p.updated_at })),
+  ].sort((x, y) => (x.since < y.since ? -1 : x.since > y.since ? 1 : 0) * (since === 'asc' ? 1 : -1));
+  const lastPage = Math.max(1, Math.ceil(actions.length / 50));
+  const curPage = Math.min(page, lastPage);
+  const pageRows = actions.slice((curPage - 1) * 50, curPage * 50);
   const lowPct = totals.items > 0 ? Math.min(100, (totals.low_count / totals.items) * 100) : 0;
 
   return (
@@ -171,13 +183,12 @@ export default function AdminDashboard() {
       <div className="bento">
         <StockChart rows={by_category} totals={totals} />
 
-        <Link to="/inventory?status=low" className="card card-link">
-          <div className="stat-label">Low stock items</div>
-          <div className="stat-value">{totals.low_count.toLocaleString()}</div>
-          <p className="stat-note warn">
-            {totals.low_count} of {totals.items} items below {low_threshold}
+        <Link to="/admin/sold" className="card card-link">
+          <div className="stat-label">Sold</div>
+          <div className="stat-value">{totals.sold_units.toLocaleString()}</div>
+          <p className="stat-note muted">
+            units in {totals.sold_count.toLocaleString()} transaction{totals.sold_count === 1 ? '' : 's'}
           </p>
-          <div className="progress"><div style={{ width: `${lowPct}%` }} /></div>
         </Link>
 
         <Link to="/inventory?status=out" className="card card-link">
@@ -186,6 +197,25 @@ export default function AdminDashboard() {
           <p className={`stat-note ${totals.out_count > 0 ? 'danger' : 'muted'}`}>
             {totals.out_count > 0 ? 'Need a restock' : 'Nothing out of stock'}
           </p>
+        </Link>
+
+        <Link to="/admin/voids" className="card card-link">
+          <div className="stat-label">Void</div>
+          <div className="stat-value">
+            {(totals.pending_void_count + totals.approved_void_count).toLocaleString()}
+          </div>
+          <p className={`stat-note ${totals.pending_void_count > 0 ? 'warn' : 'muted'}`}>
+            {totals.pending_void_count} pending · {totals.approved_void_count} approved
+          </p>
+        </Link>
+
+        <Link to="/inventory?status=low" className="card card-link">
+          <div className="stat-label">Low stock items</div>
+          <div className="stat-value">{totals.low_count.toLocaleString()}</div>
+          <p className="stat-note warn">
+            {totals.low_count} of {totals.items} items below {low_threshold}
+          </p>
+          <div className="progress"><div style={{ width: `${lowPct}%` }} /></div>
         </Link>
 
         <div className="card flush span-4">
@@ -214,98 +244,90 @@ export default function AdminDashboard() {
                     <th>Type</th>
                     <th>Item</th>
                     <th>Details</th>
-                    <th>Since</th>
+                    <th>
+                      <button
+                        className="btn-secondary btn-sm"
+                        onClick={() => { setSince(since === 'asc' ? 'desc' : 'asc'); setPage(1); }}
+                        aria-label={`Since, sorted ${since === 'asc' ? 'oldest' : 'newest'} first. Click to reverse.`}
+                      >
+                        Since {since === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
+                      </button>
+                    </th>
                     <th aria-label="Actions" />
                   </tr>
                 </thead>
                 <tbody>
-                  {pending_voids.map((v) => (
-                    <tr key={`void-${v.id}`}>
-                      <td><span className="chip chip-warning">Void request</span></td>
-                      <td>
-                        <div className="cell-title">
-                          <Link className="row-link" to={`/inventory/${v.product_id}`}>{v.product_name}</Link>
-                        </div>
-                      </td>
-                      <td className="muted">
-                        {v.quantity.toLocaleString()} unit{v.quantity === 1 ? '' : 's'} ·{' '}
-                        {v.reason === 'damage' ? 'Damage' : 'Return'} · {v.by_name}
-                        {v.note ? ` · ${v.note}` : ''}
-                      </td>
-                      <td className="muted">{shortDateTime(v.requested_at)}</td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            className="btn-secondary btn-sm"
-                            disabled={busyKey === `void-${v.id}`}
-                            aria-label={`Approve void of ${v.quantity} units of ${v.product_name}`}
-                            onClick={() => approve(v)}
-                          >
-                            Approve
-                          </button>
-                          <button
-                            className="btn-secondary btn-sm danger"
-                            disabled={busyKey === `void-${v.id}`}
-                            aria-label={`Deny void of ${v.quantity} units of ${v.product_name}`}
-                            onClick={() => { setActionError(''); setDenying(v); }}
-                          >
-                            Deny
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-
-                  {out_of_stock.map((p) => (
-                    <tr key={`out-${p.id}`}>
-                      <td><span className="chip chip-danger">Out of stock</span></td>
-                      <td>
-                        <div className="cell-title">
-                          <Link className="row-link" to={`/inventory/${p.id}`}>{p.name}</Link>
-                        </div>
-                      </td>
-                      <td className="muted">{p.category} · 0 left</td>
-                      <td className="muted">{shortDateTime(p.updated_at)}</td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            className="btn-secondary btn-sm"
-                            aria-label={`Restock ${p.name}`}
-                            onClick={() => setRestocking(p)}
-                          >
-                            Restock
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {low_stock.map((p) => (
-                    <tr key={`low-${p.id}`}>
-                      <td><span className="chip chip-warning">Low stock</span></td>
-                      <td>
-                        <div className="cell-title">
-                          <Link className="row-link" to={`/inventory/${p.id}`}>{p.name}</Link>
-                        </div>
-                      </td>
-                      <td className="muted">{p.category} · {p.quantity.toLocaleString()} left</td>
-                      <td className="muted">{shortDateTime(p.updated_at)}</td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            className="btn-secondary btn-sm"
-                            aria-label={`Restock ${p.name}`}
-                            onClick={() => setRestocking(p)}
-                          >
-                            Restock
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {pageRows.map((a) => {
+                    if (a.kind === 'void') {
+                      const v = a.row;
+                      return (
+                        <tr key={a.key}>
+                          <td><span className="chip chip-warning">Void request</span></td>
+                          <td>
+                            <div className="cell-title">
+                              <Link className="row-link" to={`/inventory/${v.product_id}`}>{v.product_name}</Link>
+                            </div>
+                          </td>
+                          <td className="muted">
+                            {v.quantity.toLocaleString()} unit{v.quantity === 1 ? '' : 's'} ·{' '}
+                            {v.reason === 'damage' ? 'Damage' : 'Return'} · {v.by_name}
+                            {v.note ? ` · ${v.note}` : ''}
+                          </td>
+                          <td className="muted">{shortDateTime(a.since)}</td>
+                          <td>
+                            <div className="row-actions">
+                              <button
+                                className="btn-secondary btn-sm"
+                                disabled={busyKey === a.key}
+                                aria-label={`Approve void of ${v.quantity} units of ${v.product_name}`}
+                                onClick={() => approve(v)}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                className="btn-secondary btn-sm danger"
+                                disabled={busyKey === a.key}
+                                aria-label={`Deny void of ${v.quantity} units of ${v.product_name}`}
+                                onClick={() => { setActionError(''); setDenying(v); }}
+                              >
+                                Deny
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
+                    const p = a.row;
+                    const out = a.kind === 'out';
+                    return (
+                      <tr key={a.key}>
+                        <td><span className={`chip ${out ? 'chip-danger' : 'chip-warning'}`}>{out ? 'Out of stock' : 'Low stock'}</span></td>
+                        <td>
+                          <div className="cell-title">
+                            <Link className="row-link" to={`/inventory/${p.id}`}>{p.name}</Link>
+                          </div>
+                        </td>
+                        <td className="muted">{p.category} · {out ? '0' : p.quantity.toLocaleString()} left</td>
+                        <td className="muted">{shortDateTime(a.since)}</td>
+                        <td>
+                          <div className="row-actions">
+                            <button
+                              className="btn-secondary btn-sm"
+                              aria-label={`Restock ${p.name}`}
+                              onClick={() => setRestocking(p)}
+                            >
+                              Restock
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
+          <Pager page={curPage} total={actions.length} onPage={setPage} />
         </div>
       </div>
 

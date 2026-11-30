@@ -5,6 +5,7 @@ import { STATUS } from '../status.js';
 import { api } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { money, shortDate } from '../format.js';
+import Pager from '../components/Pager.jsx';
 import ItemFormModal from '../components/ItemFormModal.jsx';
 
 
@@ -36,6 +37,7 @@ export default function InventoryPage() {
   const [status, setStatus] = useState(
     ['in', 'low', 'out', 'void'].includes(initialStatus) ? initialStatus : 'all'
   );
+  const fromDash = user.role === 'admin' && ['low', 'out'].includes(initialStatus) && ['low', 'out'].includes(status);
   const [category, setCategory] = useState('');
   const [categories, setCategories] = useState([]);
   const [data, setData] = useState(null);
@@ -74,7 +76,7 @@ export default function InventoryPage() {
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
-  const pageSize = data?.pageSize ?? 25;
+  const pageSize = data?.pageSize ?? 50;
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const to = Math.min(page * pageSize, total);
 
@@ -82,8 +84,17 @@ export default function InventoryPage() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">Inventory</h1>
-          <p className="muted">Track stock levels across all items</p>
+          <h1 className="page-title">{fromDash ? (status === 'out' ? 'Out of stock' : 'Low stock items') : 'Inventory'}</h1>
+          <p className="muted">
+            {fromDash ? (
+              <>
+                <Link className="row-link" to="/admin">← Dashboard</Link>
+                {data && ` · ${total} item${total === 1 ? '' : 's'}`}
+              </>
+            ) : (
+              'Track stock levels across all items'
+            )}
+          </p>
         </div>
         <div className="page-actions">
           <div className="search">
@@ -178,19 +189,7 @@ export default function InventoryPage() {
           </div>
         )}
 
-        {total > 0 && (
-          <div className="pager">
-            <span className="muted num">Showing {from}–{to} of {total}</span>
-            <div className="pager-btns">
-              <button className="btn-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-                Previous
-              </button>
-              <button className="btn-secondary" disabled={to >= total} onClick={() => setPage(page + 1)}>
-                Next
-              </button>
-            </div>
-          </div>
-        )}
+        <Pager page={page} total={total} pageSize={pageSize} onPage={setPage} />
       </div>
       {user.role === 'admin' && (
         <ItemFormModal

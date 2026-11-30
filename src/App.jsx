@@ -6,6 +6,8 @@ import ChangePassword from './pages/ChangePassword.jsx';
 import InventoryPage from './pages/Inventory.jsx';
 import ItemDetail from './pages/ItemDetail.jsx';
 import AdminDashboard from './pages/AdminDashboard.jsx';
+import SoldList from './pages/SoldList.jsx';
+import VoidList from './pages/VoidList.jsx';
 import Users from './pages/Users.jsx';
 
 function RequireSignedIn({ children }) {
@@ -55,6 +57,22 @@ export default function App() {
           element={
             <RequireAdmin>
               <AdminDashboard />
+            </RequireAdmin>
+          }
+        />
+        <Route
+          path="/admin/sold"
+          element={
+            <RequireAdmin>
+              <SoldList />
+            </RequireAdmin>
+          }
+        />
+        <Route
+          path="/admin/voids"
+          element={
+            <RequireAdmin>
+              <VoidList />
             </RequireAdmin>
           }
         />
